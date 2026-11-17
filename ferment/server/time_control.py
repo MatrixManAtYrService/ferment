@@ -93,10 +93,15 @@ class TimeController:
         shelf: Shelf | None = None,
         shelf_prefix: str = "snapshots",
         provenance: str = "unknown",
+        auto_keep: int = 3,
     ):
         """`shelf`: where checkpoints' data goes before it's dropped (under
-        `shelf_prefix`, labelled `provenance`), so it can be made again."""
+        `shelf_prefix`, labelled `provenance`), so it can be made again.
+        `auto_keep`: how many automatic checkpoints of each kind (taken before a
+        restore or a clock change, when the caller asks) stay restorable: each
+        pins the data as it was, and they'd otherwise fill the volume."""
         self.stack = stack
+        self.auto_keep = auto_keep
         self.shelf, self.shelf_prefix, self.provenance = shelf, shelf_prefix, provenance
         self.versioned = versioned or []
         self.clock = clock or GuestClock(state_dir / "time.json")
@@ -154,17 +159,24 @@ class TimeController:
         )
 
     def set_time(
-        self, target: dt.datetime, wait_ready: bool = True, who: str = "unknown", step: Step = _nothing
+        self,
+        target: dt.datetime,
+        wait_ready: bool = True,
+        who: str = "unknown",
+        step: Step = _nothing,
+        checkpoint_first: bool = True,
     ) -> dict:
-        """Restart the workload with the clock reading `target`; first
-        checkpoint where it was (if anything is versioned)."""
+        """Restart the workload with the clock reading `target`; first, with
+        `checkpoint_first`, checkpoint where it was (if anything is versioned):
+        a person stepping through days wants that; a script whose stages
+        capture what it needs doesn't (and it costs disk)."""
         if target.tzinfo is None:
             target = target.replace(tzinfo=dt.UTC)
         checkpoint = None
         with self.lock:
             self.supervisor.stop()
             step("stop")
-            if self.versioned:
+            if self.versioned and checkpoint_first:
                 try:
                     checkpoint = self._checkpoint(
                         message=f"before clock change to {target.isoformat()}",
@@ -182,6 +194,8 @@ class TimeController:
             self._launch()
             step("start")
             ready = self._wait_ready(step) if wait_ready else None
+        if checkpoint is not None:
+            self.prune("clock-change", self.auto_keep)
         return {**self.status(), "ready": ready, "checkpoint": checkpoint}
 
     def checkpoint(
@@ -399,21 +413,32 @@ class TimeController:
             dropped.append(cp["id"])
         return dropped
 
-    def restore(self, ref: str, wait_ready: bool = True, who: str = "unknown", step: Step = _nothing) -> dict:
+    def restore(
+        self,
+        ref: str,
+        wait_ready: bool = True,
+        who: str = "unknown",
+        step: Step = _nothing,
+        checkpoint_first: bool = True,
+    ) -> dict:
         """Put every versioned store back to checkpoint `ref` (id or name) and
-        the clock back to the date it was taken at. The state being left is
-        checkpointed first, so a restore can itself be undone."""
+        the clock back to the date it was taken at. With `checkpoint_first`, the
+        state being left is checkpointed first, so the restore can be undone (a
+        person restoring by hand wants that; a script restoring its own stages
+        doesn't, and each one costs disk)."""
         cp = self._get(ref)
         with self.lock:
             if not cp["parts"]:
                 cp = self._unarchive(cp)  # from the shelf, or it says there's nothing to restore
             self.supervisor.stop()
             step("stop")
-            left = self._checkpoint(
-                message=f"before restoring checkpoint {cp['id']}", kind="before-restore", who=who, name=None,
-                running=False,
-            )  # fmt: skip
-            step("checkpoint")
+            left = None
+            if checkpoint_first:
+                left = self._checkpoint(
+                    message=f"before restoring checkpoint {cp['id']}", kind="before-restore", who=who, name=None,
+                    running=False,
+                )  # fmt: skip
+                step("checkpoint")
             for store in self.versioned:
                 store.restore(cp["parts"])
             self.store.set_head(cp["id"])  # what's next descends from it: a branch
@@ -423,6 +448,8 @@ class TimeController:
             self._launch()
             step("start")
             ready = self._wait_ready(step) if wait_ready else None
+        if left is not None:
+            self.prune("before-restore", self.auto_keep)
         return {**self.status(), "ready": ready, "restored": cp, "previous": left}
 
     def relaunch(self, wait_ready: bool = True, timeout: float = 600.0, step: Step = _nothing) -> dict:

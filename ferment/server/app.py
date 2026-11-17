@@ -37,6 +37,7 @@ from ferment.server.time_control import CheckpointError, TimeController
 
 class SetTime(BaseModel):
     at: dt.datetime
+    checkpoint_first: bool = True  # checkpoint where it was first (a script whose stages hold what it needs: False)
 
 
 class ImportReq(BaseModel):
@@ -285,9 +286,10 @@ def create_app(
             raise HTTPException(422, "give a timezone, e.g. 2026-10-03T00:00:00Z")
         w = who(request)
         broadcast("clock_change", w, f"{w} is moving the clock to {req.at.isoformat()} (workload restarting)")
-        keys = ["stop", *(["checkpoint"] if controller.versioned else []), "clock", "start", "ready"]
+        first = controller.versioned and req.checkpoint_first
+        keys = ["stop", *(["checkpoint"] if first else []), "clock", "start", "ready"]
         s = steps(f"clock to {req.at.isoformat()[:19].replace('T', ' ')} ({w})", keys)
-        out = _stepped(s, lambda: controller.set_time(req.at, who=w, step=s))
+        out = _stepped(s, lambda: controller.set_time(req.at, who=w, step=s, checkpoint_first=req.checkpoint_first))
         broadcast("clock_changed", w, f"clock is now {out['fake_now'][:19]} (set by {w})")
         return out
 
@@ -440,11 +442,14 @@ def create_app(
         return store.stage(stage, fingerprint)
 
     @app.post("/checkpoints/{ref}/restore")
-    def restore(ref: str, request: Request):
+    def restore(ref: str, request: Request, checkpoint_first: bool = True):
+        """`checkpoint_first`: checkpoint where it was, so the restore can be undone
+        (a person's restore: yes; a script restoring its own stages: no)."""
         w = who(request)
         broadcast("restore", w, f"{w} is restoring checkpoint {ref} (workload restarting)")
-        s = steps(f"restore {ref} ({w})", ["stop", "checkpoint", "restore", "clock", "start", "ready"])
-        out = _stepped(s, lambda: controller.restore(ref, who=w, step=s))
+        keys = ["stop", *(["checkpoint"] if checkpoint_first else []), "restore", "clock", "start", "ready"]
+        s = steps(f"restore {ref} ({w})", keys)
+        out = _stepped(s, lambda: controller.restore(ref, who=w, step=s, checkpoint_first=checkpoint_first))
         broadcast("restored", w, f"restored checkpoint {ref}; clock is now {out['fake_now'][:19]} (by {w})")
         return out
 
@@ -586,6 +591,8 @@ def create_app(
     @app.post("/source-requests")
     def request_source(req: NewSourceRequest, request: Request):
         w = who(request)
+        if sources.has(req.name, req.ref):  # a full commit the VM holds: nothing to fetch
+            return store.source_already_here(req.name, req.repo, req.ref, w)
         r = store.request_source(req.name, req.repo, req.ref, w)
         if r["requested_by"] == w and r["status"] == "pending":
             broadcast(
@@ -646,6 +653,16 @@ def create_app(
         if missing:
             raise HTTPException(422, f"not uploaded: {', '.join(missing)}")
         return builder.request(req.name, req.commit, req.command, req.artifact, who(request), inputs=req.inputs)
+
+    @app.post("/builds/find")
+    def find_build(req: NewBuild):
+        """The build `POST /builds` would reuse (succeeded or still going), without
+        starting one: lets a client tell whether anything must be built (and so
+        whether it needs, say, a package mirror) before it asks."""
+        b = store.find_build(req.name, req.commit, req.command, req.inputs)
+        if b is None:
+            raise HTTPException(404, f"no build of {req.name} @ {req.commit[:12]} with that command and inputs")
+        return b
 
     @app.get("/builds")
     def builds(limit: int = 50):

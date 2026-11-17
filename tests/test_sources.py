@@ -163,7 +163,8 @@ def test_attached_client_fetches_for_the_vm(upstream, tmp_path, monkeypatch):
     from ferment.server.clock import GuestClock
 
     clock = GuestClock(vm_state / "time.json", set_system_time=lambda when: None)
-    with TestClient(create_app(TimeController(Stack(), Sup(), vm_state, clock=clock))) as client:
+    tc = TimeController(Stack(), Sup(), vm_state, clock=clock)
+    with TestClient(create_app(tc)) as client:
         base = "http://fermenter"
         for verb in ("get", "post"):
             monkeypatch.setattr(
@@ -188,6 +189,27 @@ def test_attached_client_fetches_for_the_vm(upstream, tmp_path, monkeypatch):
         assert done["status"] == "done"
         assert done["commit_sha"] == git(upstream, "rev-parse", "HEAD")
         assert done["commit_sha"] in client.get("/sources/svc").json()["commits"]
+
+        # The VM has that commit now: asking for it by sha needs nobody, asking by branch still does
+        again = client.post("/source-requests", json={"name": "svc", "repo": str(upstream), "ref": done["commit_sha"]})
+        again = again.json()
+        assert again["status"] == "done" and again["commit_sha"] == done["commit_sha"]
+        assert again["claimed_by"] == "the fermenter (already had it)"
+        branch = client.post("/source-requests", json={"name": "svc", "repo": str(upstream), "ref": "development"})
+        assert branch.json()["status"] == "pending"
+        assert [r["id"] for r in httpx.get(f"{base}/source-requests").json()] == [branch.json()["id"]]
+        assert fulfiller._claim(branch.json()["id"])
+        fulfiller.fulfill(branch.json())
+
+        # Is a build of it here? Asked without starting one (a client deciding whether it needs Nexus)
+        sha, cmd = done["commit_sha"], "mvn package"
+        build = {"name": "svc", "commit": sha, "command": cmd}
+        assert client.post("/builds/find", json=build).status_code == 404
+        b = tc.store.add_build(name="svc", commit=sha, command=cmd, artifact_glob=None, who="me", log_path="")
+        tc.store.update_build(b, status="succeeded")
+        assert client.post("/builds/find", json=build).json()["id"] == b
+        assert client.post("/builds/find", json={**build, "command": "mvn verify"}).status_code == 404
+        assert client.get("/builds").json()[0]["id"] == b  # nothing was started by asking
 
         bad = client.post("/source-requests", json={"name": "svc", "repo": str(upstream), "ref": "nope"}).json()
         assert fulfiller._claim(bad["id"])

@@ -222,6 +222,8 @@ MIGRATIONS = [
 # (the client that claimed it is stuck). One whose claimer's session has gone
 # (detached, or a laptop that slept) is up for grabs at once.
 CLAIM_TIMEOUT = dt.timedelta(minutes=10)
+# Who "fetched" a source request the VM could answer itself (the commit was here).
+ALREADY_HERE = "the fermenter (already had it)"
 
 # A session not heard from in this long is treated as gone (attach heartbeats
 # every 15s; a laptop that sleeps or loses the network just stops).
@@ -620,6 +622,18 @@ class Store:
                 "INSERT INTO source_requests (name, repo, ref, status, requested_by, requested_at) "
                 "VALUES (?, ?, ?, 'pending', ?, ?)",
                 (name, repo, ref, who, _now()),
+            )
+            rid = int(cur.lastrowid)
+        return self.source_request(rid)  # type: ignore[return-value]
+
+    def source_already_here(self, name: str, repo: str, commit: str, who: str) -> dict:
+        """A request answered at once: the VM holds `commit` already, so no client need fetch it."""
+        now = _now()
+        with self.lock:
+            cur = self.db.execute(
+                "INSERT INTO source_requests (name, repo, ref, status, requested_by, requested_at, "
+                "claimed_by, claimed_at, commit_sha, finished_at) VALUES (?, ?, ?, 'done', ?, ?, ?, ?, ?, ?)",
+                (name, repo, commit, who, now, ALREADY_HERE, now, commit, now),
             )
             rid = int(cur.lastrowid)
         return self.source_request(rid)  # type: ignore[return-value]

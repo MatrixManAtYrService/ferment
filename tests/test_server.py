@@ -113,6 +113,25 @@ def test_restore_returns_data_and_clock_and_can_be_undone(setup):
     assert store.data == 2 and tc.status()["fake_now"].startswith("2026-10-09")
 
 
+def test_a_scripts_restores_and_clock_changes_need_not_checkpoint_and_automatic_ones_are_capped(setup):
+    tc, store = setup
+    tc.set_time(dt.datetime(2026, 10, 3, 12, tzinfo=dt.UTC), wait_ready=False)
+    tc.checkpoint("loaded", name="loaded")
+    before = len(tc.store.checkpoints())
+    out = tc.restore("loaded", checkpoint_first=False)  # a script restoring its own stage
+    assert out["previous"] is None
+    assert tc.set_time(dt.datetime(2026, 10, 4, tzinfo=dt.UTC), checkpoint_first=False)["checkpoint"] is None
+    assert len(tc.store.checkpoints()) == before  # nothing taken
+
+    tc.auto_keep = 2
+    for _ in range(4):  # a person restoring by hand, again and again
+        store.data += 1
+        tc.restore("loaded")
+    autos = [c for c in tc.store.checkpoints() if c["kind"] == "before-restore"]
+    assert len(autos) == 4 and [bool(c["parts"]) for c in autos] == [True, True, False, False]  # newest 2 restorable
+    assert tc.store.checkpoint("loaded")["parts"]  # named ones are never pruned
+
+
 def test_checkpoint_names_are_validated_and_unique(setup):
     tc, _ = setup
     tc.set_time(dt.datetime(2026, 10, 3, 12, tzinfo=dt.UTC), wait_ready=False)
@@ -478,6 +497,7 @@ def test_checkpoints_form_a_tree_and_a_restore_starts_a_branch(setup):
 
 def test_checkpoints_data_is_freed_but_named_stage_and_current_ones_are_kept(setup):
     tc, store = setup
+    tc.auto_keep = 100  # no automatic pruning: this is about pruning by hand
     named = tc.checkpoint("loaded", name="loaded")
     for _ in range(4):  # each restore leaves an automatic checkpoint behind
         tc.restore("loaded", wait_ready=False)
