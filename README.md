@@ -52,6 +52,14 @@ ferment provides the pieces that make that practical:
   database, and coreutils, and a checker that tells you whether they agree.
 - **config** (`ferment.config`): `~/.config/ferment/config.toml`, initialized
   on first run.
+- **experiments** (`ferment.lab`, `ferment.flow`): scripts that run on the
+  fermenter as typed stages with checkpoints, arms of one flow that differ in
+  one thing, predictions judged against what lenses read at each milestone,
+  and a self-contained HTML page of the results. An arm already run anywhere
+  (same code, same inputs) is reused instead of run again. Long steps run as
+  DAGs in the control VM's Airflow. The consumer supplies its stack
+  (`StackSpec`), its needs, and its own steps. The workflow and each of its pieces are
+  described in [docs/wiki](docs/wiki/README.md).
 
 ferment is a library; a concrete project supplies the workload (which
 processes, which data) and its own CLIs. See

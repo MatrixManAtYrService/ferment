@@ -33,6 +33,14 @@ this repo: no corp hostnames, package mirrors, service names, or credentials.
 | `ferment/needs.py` | capabilities (`relay:`, `fetch:`, `data:`) and `Waiting`: a client waiting for one says so on the board |
 | `ferment/data.py`, `ferment/server/data.py` | data for the workload: fragments (gzip'd SQL by sha256, keyed by source/database/table/selector/version) in the `data` cache, datasets, data requests an attached client fulfills (`DataFulfiller` + a per-source handler), loading a dataset into MySQL |
 | `ferment/bootstrap.py` | prepare a machine to host fermenters, once, over ssh: idempotent steps (ok/changed/manual/failed); `macos` = a Mac running Lima from a pinned nixpkgs; `debian` = a KVM box running Lima with qemu, its VMs' account denied egress by nftables (`egress_rules`); `Sizing` = what the host keeps and the control VM gets |
+| `ferment/template.py` | `Template` (services pinned by repo + ref/commit, inputs, prepare, build), `Recipe`/`Build` and the `RECIPES` registry a consumer fills; a consumer subclasses `Template` to add its data section |
+| `ferment/lab/` | experiment scripts on the fermenter: `fermenter` (HTTP client: stages, snapshots, clock, egress), `stage`, `experiment` (+ `DiffTemplate`), `stack` (`Stack`: a pinned template, `pinned`, `LATEST`), `lens` + `tables` (readings, diffs, Arrow), `page` (self-contained HTML reports), `preimage` (synthetic egress answers; `publish` replaces a composed read's units), `airflow` (the workload's Airflow), `steps` + `control` + `harness` (long steps as control-VM DAGs), `preflight`, `checks` (ruff, ty), `runner`, `store`, `outcome` |
+| `ferment/flow/` | experiments as arms of one flow: `stage` (typed stages, fingerprints, handoffs; made-with-one-stack keying), `structure` (`ExperimentStructure`, `Flow`, `Sweep`, arms reused by fingerprint across fermenters), `milestones`, `predict` (`Same`, `Differs`, `Unchanged`, `Predicate(at=)`, `Trend`), `params`, `outside` (`Answers`, `Fake`), `stack` (`StackSpec`: what a consumer's stack must do; `Repo`, `Commit`, `Latest`) |
+| `ferment/lenses/` | lenses any consumer can use: `sql` (portable SELECT lenses), `airflow` (task concurrency, pools, how tasks ended) |
+| `ferment/needs.py` (`Need`), `ferment/requires.py` | `Need`: a capability that says what serving it takes (consumers declare their own); requirements an experiment's parts declare, checked before it starts (waits vs needs-a-change) |
+| `ferment/blobs.py`, `ferment/hub.py`, `ferment/attachments.py` | content-addressed blobs and claims, the per-machine hub that joins attached fermenters, which fermenters this machine is attached to (port slots) |
+| `ferment/experiments.py` | `experiments_router`: runs scripts in systemd units (`ferment.lab.runner`), keeps their status, reports and pages |
+| `docs/wiki/` | how to use `ferment.flow` and `ferment.lab`: one page per abstraction. Keep it in step with their docstrings |
 
 ## Dev environment (nix)
 

@@ -100,3 +100,59 @@ class Waiting:
             self._call("DELETE", f"/needs/{self.id}", params={"met": exc_type is None})
         if exc_type is KeyboardInterrupt:
             print(f"gave up waiting for {describe(self.capability)}", file=sys.stderr)
+
+
+class Need(str):
+    """A capability an experiment needs from near its person, with what it asks of them.
+
+        CORP_GIT = Need("fetch:git.example.com", "CORP_GIT", serves="the code under test",
+                        runs="an attached client with an ssh key git.example.com accepts", for_builds=True)
+
+    It *is* its capability string (so it compares equal to what sessions
+    advertise: `offered`), and says what serving it takes. `for_builds`: only
+    building code uses it, so it's met without anyone once every build is here.
+    A consumer declares its own; `about` finds them by capability.
+    """
+
+    name: str
+    serves: str
+    runs: str
+    person: str | None
+    for_builds: bool
+
+    def __new__(cls, capability: str, name: str, *, serves: str = "", runs: str = "",
+                person: str | None = None, for_builds: bool = False) -> Need:  # fmt: skip
+        self = super().__new__(cls, capability)
+        self.name = name
+        self.serves = serves or capability
+        self.runs = runs or describe(capability)
+        self.person = person
+        self.for_builds = for_builds
+        _KNOWN[capability] = self
+        return self
+
+    def __repr__(self) -> str:
+        return f"Need.{self.name}"
+
+    def __reduce__(self):  # pickle/copy: rebuild with its description
+        return (Need, (str(self), self.name), {"serves": self.serves, "runs": self.runs,
+                                               "person": self.person, "for_builds": self.for_builds})  # fmt: skip
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+
+
+_KNOWN: dict[str, Need] = {}
+
+
+def about(capability: str) -> Need:
+    """The declared Need for `capability`; a generic one for a capability nobody declared."""
+    if isinstance(capability, Need):
+        return capability
+    known = _KNOWN.get(capability)
+    if known is not None:
+        return known
+    out = str.__new__(Need, capability)
+    out.name, out.serves, out.runs = capability, capability, describe(capability)
+    out.person, out.for_builds = None, False
+    return out

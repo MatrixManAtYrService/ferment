@@ -225,3 +225,50 @@ def test_reads_and_writes_from_many_threads_at_once_see_their_own_rows(tmp_path)
 
     with concurrent.futures.ThreadPoolExecutor(16) as pool:
         assert set(pool.map(ask, range(400))) == {200}
+
+
+def test_clearing_one_composed_reads_units_leaves_the_rest_of_the_recording(tmp_path):
+    client = TestClient(create_egress_app(EgressCache(tmp_path / "e.sqlite"), "fermenter", ("cos/v3/internal/app_",)))
+    _units(client, {"M1": [{"e": 1}], "OLD": [{"e": 9}]})
+    longer = EVENTS + "_v2"  # a path that starts with this one's: not its units
+    other = [{"key": unit_key("POST", longer, DAY, "M1"), "status_code": 200, "body": "[]"},
+             {"key": "GET some/plain/read", "status_code": 200, "body": "{}"}]  # fmt: skip
+    client.post("/cache/put_many", json={"entries": other})
+    assert client.post("/cache/clear", json={"method": "post", "path": EVENTS}).json() == {"dropped": 2}
+    assert sorted(e["key"] for e in client.get("/entries").json()) == sorted(e["key"] for e in other)
+    assert client.get("/compositions").json()  # how to compose it stays: the next publish refills it
+    assert client.post("/cache/clear", json={"method": "POST"}).status_code == 422
+    assert client.post("/cache/clear", json={}).json() == {"dropped": 2}
+    assert client.get("/entries").json() == [] and client.get("/compositions").json() == []
+
+
+def test_publishing_units_replaces_what_an_earlier_world_left(tmp_path):
+    from fastapi import FastAPI
+
+    from ferment.lab.fermenter import Fermenter, Recording
+    from ferment.lab.preimage import Units, publish
+
+    server = FastAPI()
+    server.mount("/egress", create_egress_app(EgressCache(tmp_path / "e.sqlite"), "fermenter"))
+    f = Fermenter("http://f", TestClient(server, base_url="http://f"))
+
+    class Events(Units):
+        name, method, path = "events", "POST", EVENTS
+
+        def __init__(self, accounts: dict[str, list]):
+            self.accounts = accounts
+
+        def prepare(self, source, **params): ...
+
+        def spec(self):
+            return {"items": "csv", "by": ["start", "stop"]}
+
+        def units(self):
+            return [(DAY, a, evs) for a, evs in self.accounts.items()]
+
+    rec = Recording("world")
+    publish(f, rec, [Events({"M1": [{"e": 1}], "GONE": [{"e": 9}]})])
+    publish(f, rec, [Events({"M1": [{"e": 2}]})])  # the next world: GONE has no events in it
+    assert [e["key"].rsplit("@", 1)[1] for e in f.egress.entries(rec)] == ["M1"]
+    publish(f, rec, [Events({"M2": []})], replace=False)
+    assert len(f.egress.entries(rec)) == 2
