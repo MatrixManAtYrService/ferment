@@ -57,7 +57,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from urllib.parse import urlencode
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel
 
@@ -284,6 +284,21 @@ class EgressCache:
             cur = self.db.executemany("DELETE FROM entries WHERE cache = ? AND key = ?", [(cache, k) for k in keys])
             return cur.rowcount
 
+    def clear(self, cache: str, unit_of: tuple[str, str] | None = None) -> int:
+        """Forget a whole recording (its entries and compositions), or only the units of one
+        composed read (`unit_of`: method, path), so what's published next is all it holds."""
+        with self.lock:
+            if unit_of is None:
+                self.db.execute("DELETE FROM compositions WHERE cache = ?", (cache,))
+                return self.db.execute("DELETE FROM entries WHERE cache = ?", (cache,)).rowcount
+            method, path = unit_of
+            prefix = f"UNIT {method.upper()} {path}"
+            # Exactly this path's units: the prefix, then its query (?) or its item ( @).
+            return self.db.execute(
+                "DELETE FROM entries WHERE cache = ? AND (substr(key, 1, ?) = ? AND substr(key, ?, 1) IN ('?', ' '))",
+                (cache, len(prefix), prefix, len(prefix) + 1),
+            ).rowcount
+
     def entries(self, cache: str) -> list[dict]:
         rows = self.db.execute(
             "SELECT key, status_code, LENGTH(body), stored_at, response_hash FROM entries WHERE cache = ? ORDER BY key",
@@ -371,6 +386,12 @@ class CacheDrop(BaseModel):
 
 class Recording(BaseModel):
     name: str
+
+
+class CacheClear(BaseModel):
+    cache_name: str | None = None
+    method: str | None = None  # with `path`: only the units of that composed read
+    path: str | None = None
 
 
 class CompositionPut(BaseModel):
@@ -470,6 +491,14 @@ def create_egress_app(cache: EgressCache, default_cache: str, read_posts: tuple[
     @app.post("/cache/drop")
     def drop(req: CacheDrop):
         return {"dropped": cache.drop(req.cache_name or active(), req.keys)}
+
+    @app.post("/cache/clear")
+    def clear(req: CacheClear):
+        """Forget a recording, or one composed read's units in it, before publishing it anew."""
+        if (req.method is None) != (req.path is None):
+            raise HTTPException(422, "give both method and path (one composed read's units), or neither")
+        unit_of = None if req.method is None or req.path is None else (req.method, req.path)
+        return {"dropped": cache.clear(req.cache_name or active(), unit_of)}
 
     @app.get("/entries")
     def entries(cache_name: str | None = None):

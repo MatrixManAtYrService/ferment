@@ -15,9 +15,20 @@ dependencies = [
     "uvicorn[standard]>=0.34",
 ]
 
+[project.optional-dependencies]
+# ferment.lab and ferment.flow: experiments as scripts on the fermenter (their checks, pages, tables).
+lab = [
+    "markdown-it-py>=3.0",
+    "pyarrow>=18",
+    "pydantic>=2.10",
+    "ruff>=0.17",
+    "ty>=0.0.94",
+]
+
 [dependency-groups]
 dev = [
     "pytest>=8.0",
+    "ferment[lab]",
 ]
 
 [build-system]
@@ -29,6 +40,7 @@ packages = ["ferment"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = ["asks_airflow: let ferment.lab.airflow.api() ask the fake which Airflow major it is"]
 
 [tool.ruff]
 line-length = 120
