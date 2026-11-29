@@ -442,15 +442,25 @@ def create_app(
         return store.stage(stage, fingerprint)
 
     @app.post("/checkpoints/{ref}/restore")
-    def restore(ref: str, request: Request, checkpoint_first: bool = True):
+    def restore(ref: str, request: Request, checkpoint_first: bool = True, restore_clock: bool | None = None):
         """`checkpoint_first`: checkpoint where it was, so the restore can be undone
-        (a person's restore: yes; a script restoring its own stages: no)."""
+        (a person's restore: yes; a script restoring its own stages: no).
+        `restore_clock`: put the clock back to the checkpoint's date too; by
+        default only on a fermenter whose date has been set."""
         w = who(request)
+        with_clock = controller.restores_clock(restore_clock)
         broadcast("restore", w, f"{w} is restoring checkpoint {ref} (workload restarting)")
-        keys = ["stop", *(["checkpoint"] if checkpoint_first else []), "restore", "clock", "start", "ready"]
+        keys = ["stop", *(["checkpoint"] if checkpoint_first else []), "restore",
+                *(["clock"] if with_clock else []), "start", "ready"]  # fmt: skip
         s = steps(f"restore {ref} ({w})", keys)
-        out = _stepped(s, lambda: controller.restore(ref, who=w, step=s, checkpoint_first=checkpoint_first))
-        broadcast("restored", w, f"restored checkpoint {ref}; clock is now {out['fake_now'][:19]} (by {w})")
+        out = _stepped(
+            s,
+            lambda: controller.restore(
+                ref, who=w, step=s, checkpoint_first=checkpoint_first, restore_clock=restore_clock
+            ),
+        )
+        clock = f"clock is now {out['fake_now'][:19]}" if with_clock else "the clock was left where it was"
+        broadcast("restored", w, f"restored checkpoint {ref}; {clock} (by {w})")
         return out
 
     @app.get("/broadcasts")

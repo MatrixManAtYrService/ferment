@@ -37,7 +37,12 @@ ferment provides the pieces that make that practical:
   whose `/time` endpoint restarts the workload under a new date while the
   server itself stays on real time. Checkpoints span every versioned store
   (one external checkpoint, one internal commit each), are taken
-  automatically on clock changes, and restore data and clock together. A
+  automatically on clock changes, and restore data and clock together on a
+  fermenter whose date is being driven. A fermenter nobody has set a date on
+  stays on real time through a restore: rewinding it there would accumulate
+  (ten stages taken over an hour leave the guest an hour behind) for a
+  workload that has no use for a fake date. `?restore_clock=` decides it
+  outright either way. A
   SQLite file on the VM records them, plus who is attached and who did what.
 - **sources and builds** (`ferment.sources`, `ferment.server`): the client
   resolves a branch to a commit, mirrors the repo, and sends the VM a git

@@ -113,6 +113,33 @@ def test_restore_returns_data_and_clock_and_can_be_undone(setup):
     assert store.data == 2 and tc.status()["fake_now"].startswith("2026-10-09")
 
 
+def test_a_restore_leaves_the_clock_alone_unless_the_date_is_being_driven(setup):
+    # Rewinding the clock is for a workload whose date means something. On a
+    # fermenter nobody has set a date on it would only accumulate: restore a
+    # stage taken ten minutes ago and the guest falls ten minutes behind, so a
+    # run that spans a restore reports a negative duration.
+    tc, store = setup
+    store.data = 1
+    tc.checkpoint("loaded", name="loaded")
+    store.data = 2
+    assert not tc.restores_clock()
+    out = tc.restore("loaded", wait_ready=False)
+    assert store.data == 1 and out["clock_restored"] is False
+    assert out["offset_seconds"] == 0  # still on real time
+    assert tc.restore("loaded", wait_ready=False, restore_clock=True)["clock_restored"] is True
+
+    tc.set_time(dt.datetime(2026, 10, 3, 12, tzinfo=dt.UTC), wait_ready=False)  # now the date is driven
+    assert tc.restores_clock()
+    assert tc.restore("loaded", wait_ready=False, restore_clock=False)["clock_restored"] is False
+    assert tc.status()["fake_now"].startswith("2026-10-03")  # the date it was asked for, not the checkpoint's
+
+    # A fermenter that says so stays off even once its clock has been set,
+    # because correcting a drifted clock uses the same door as time travel.
+    tc.restore_clock = False
+    assert not tc.restores_clock()
+    assert tc.restores_clock(asked=True)  # one request can still say otherwise
+
+
 def test_a_scripts_restores_and_clock_changes_need_not_checkpoint_and_automatic_ones_are_capped(setup):
     tc, store = setup
     tc.set_time(dt.datetime(2026, 10, 3, 12, tzinfo=dt.UTC), wait_ready=False)

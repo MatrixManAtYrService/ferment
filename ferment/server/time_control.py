@@ -5,8 +5,10 @@ the workload again.
 It also owns checkpoints: one external checkpoint is a snapshot of every
 versioned store (each its own internal commit), recorded in the Store. A
 clock change checkpoints automatically, while the workload is stopped, so
-every store is cut at the same instant. Restoring one puts the data back and
-the clock back to the checkpoint's date.
+every store is cut at the same instant. Restoring one puts the data back, and
+the clock back to the checkpoint's date *if this fermenter's clock is being
+driven* — a fermenter nobody has set a date on stays on real time through a
+restore (`TimeController.restores_clock`).
 """
 
 from __future__ import annotations
@@ -94,13 +96,20 @@ class TimeController:
         shelf_prefix: str = "snapshots",
         provenance: str = "unknown",
         auto_keep: int = 3,
+        restore_clock: bool | None = None,
     ):
         """`shelf`: where checkpoints' data goes before it's dropped (under
         `shelf_prefix`, labelled `provenance`), so it can be made again.
         `auto_keep`: how many automatic checkpoints of each kind (taken before a
         restore or a clock change, when the caller asks) stay restorable: each
-        pins the data as it was, and they'd otherwise fill the volume."""
+        pins the data as it was, and they'd otherwise fill the volume.
+        `restore_clock`: whether restoring a checkpoint puts the clock back too
+        (see `restores_clock`). False for a fermenter whose workload has no use
+        for a fake date: say so here rather than rely on nobody calling
+        `/time`, since correcting a drifted clock goes through the same door as
+        travelling in time."""
         self.stack = stack
+        self.restore_clock = restore_clock
         self.auto_keep = auto_keep
         self.shelf, self.shelf_prefix, self.provenance = shelf, shelf_prefix, provenance
         self.versioned = versioned or []
@@ -413,6 +422,22 @@ class TimeController:
             dropped.append(cp["id"])
         return dropped
 
+    def restores_clock(self, asked: bool | None = None) -> bool:
+        """Whether a restore would put the clock back as well as the data.
+
+        `asked` (one request) decides it, then this fermenter's `restore_clock`
+        (how it was built), and failing both it happens only where the date has
+        been set at all — a fermenter doing time travel. Where it isn't, the
+        guest is on real time and a restore leaves it there: rewinding it would
+        be a cost with no purpose, and it accumulates (restore ten stages taken
+        over an hour and the guest is an hour behind, so durations measured
+        across a restore are nonsense and a guest far enough behind fails
+        TLS)."""
+        for decided in (asked, self.restore_clock):
+            if decided is not None:
+                return decided
+        return self.clock.is_set
+
     def restore(
         self,
         ref: str,
@@ -420,13 +445,16 @@ class TimeController:
         who: str = "unknown",
         step: Step = _nothing,
         checkpoint_first: bool = True,
+        restore_clock: bool | None = None,
     ) -> dict:
-        """Put every versioned store back to checkpoint `ref` (id or name) and
-        the clock back to the date it was taken at. With `checkpoint_first`, the
-        state being left is checkpointed first, so the restore can be undone (a
-        person restoring by hand wants that; a script restoring its own stages
-        doesn't, and each one costs disk)."""
+        """Put every versioned store back to checkpoint `ref` (id or name), and
+        the clock back to the date it was taken at if this fermenter's clock is
+        being driven (see `restores_clock`; `restore_clock` decides it outright).
+        With `checkpoint_first`, the state being left is checkpointed first, so
+        the restore can be undone (a person restoring by hand wants that; a
+        script restoring its own stages doesn't, and each one costs disk)."""
         cp = self._get(ref)
+        with_clock = self.restores_clock(restore_clock)
         with self.lock:
             if not cp["parts"]:
                 cp = self._unarchive(cp)  # from the shelf, or it says there's nothing to restore
@@ -443,14 +471,15 @@ class TimeController:
                 store.restore(cp["parts"])
             self.store.set_head(cp["id"])  # what's next descends from it: a branch
             step("restore")
-            self.clock.set(dt.datetime.fromisoformat(cp["fake_time"]))
-            step("clock")
+            if with_clock:
+                self.clock.set(dt.datetime.fromisoformat(cp["fake_time"]))
+                step("clock")
             self._launch()
             step("start")
             ready = self._wait_ready(step) if wait_ready else None
         if left is not None:
             self.prune("before-restore", self.auto_keep)
-        return {**self.status(), "ready": ready, "restored": cp, "previous": left}
+        return {**self.status(), "ready": ready, "restored": cp, "previous": left, "clock_restored": with_clock}
 
     def relaunch(self, wait_ready: bool = True, timeout: float = 600.0, step: Step = _nothing) -> dict:
         """Restart the workload on the same clock (e.g. after the set of

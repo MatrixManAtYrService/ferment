@@ -148,8 +148,12 @@ def test_restores_and_clock_moves_say_what_happened(capsys):
     app = FastAPI()
 
     @app.post("/checkpoints/{ref}/restore")
-    def restore(ref: str):
-        return {"restored": {"id": 9}, "previous": {"id": 40}, "fake_now": "2026-10-25T01:04:45+00:00", "ready": True}
+    def restore(ref: str, restore_clock: bool | None = None):
+        # `clock_restored` is what the server did: on a fermenter whose date
+        # isn't driven it leaves the clock alone, and saying otherwise is how a
+        # run comes to report a duration that ran backwards.
+        return {"restored": {"id": 9}, "previous": {"id": 40}, "fake_now": "2026-10-25T01:04:45+00:00",
+                "ready": True, "clock_restored": ref != "untimed"}  # fmt: skip
 
     @app.post("/time")
     def time_():
@@ -166,6 +170,10 @@ def test_restores_and_clock_moves_say_what_happened(capsys):
     assert "restoring checkpoint day-1025-start" in err and "clock 2026-10-25T01:04:45, workload ready" in err
     assert "where it was: checkpoint 40" in err and "workload NOT ready; where it was: checkpoint 41" in err
     assert "workload ready after another" in err  # and then it waited until it was
+
+    f.restore("untimed")  # the clock stayed where it was: don't claim a time it isn't at
+    untimed = capsys.readouterr().err
+    assert "workload ready" in untimed and "clock 2026-10-25" not in untimed
 
 
 @stage("replayed", after=backed_out)

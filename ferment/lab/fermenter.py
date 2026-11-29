@@ -300,7 +300,7 @@ class Fermenter:
         )
 
     def _restore(self, ref: str, keep_where_it_was: bool = False) -> dict:
-        _say(f"restoring checkpoint {ref}: the workload stops, gets its data and clock, starts again...")
+        _say(f"restoring checkpoint {ref}: the workload stops, gets its data back, starts again...")
         started = time.monotonic()
         first = {"checkpoint_first": keep_where_it_was}
         out = self.http.request(
@@ -310,8 +310,11 @@ class Fermenter:
         previous = (out.get("previous") or {}).get("id")
         where = f"; where it was: checkpoint {previous}" if previous is not None else ""
         ready = "ready" if out.get("ready") else "NOT ready"
+        # The clock only went back if this fermenter's date is being driven;
+        # saying so otherwise is how a run comes to report a negative duration.
+        clock = f"clock {str(out.get('fake_now', '?'))[:19]}, " if out.get("clock_restored") else ""
         _say(f"restored checkpoint {ref} ({restored}) in {time.monotonic() - started:.0f}s: "
-             f"clock {str(out.get('fake_now', '?'))[:19]}, workload {ready}{where}")  # fmt: skip
+             f"{clock}workload {ready}{where}")  # fmt: skip
         if out.get("ready") is False:  # the server stopped waiting; None: it was told not to wait
             self.await_ready()
         return out
