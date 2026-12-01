@@ -13,7 +13,10 @@ carries any host, as the HTTP proxy every one of those tools already knows:
 
 The allowlist belongs to the client carrying the traffic: it decides where
 the VM may go, and sees each host it went to and each it was refused
-(`on_event`), which is how a new fermenter's list gets written. Like a
+(`on_event`), which is how a new fermenter's list gets written. A client
+that gives the Proxy a `refresh` has its list asked for again while it
+carries, so a host added to the client's config is carried by the attach
+that's already open, however long ago it started. Like a
 relay's, the VM port is fixed: the first session to hold it carries
 everyone's traffic, and with nobody holding it connections are refused.
 
@@ -25,6 +28,7 @@ from __future__ import annotations
 
 import contextlib
 import fnmatch
+import os
 import shlex
 import socket
 import socketserver
@@ -58,6 +62,8 @@ NO_PROXY = ["localhost", "127.0.0.1", "::1", ".internal", "169.254.169.254"]
 # on a VPN may get IPv6 addresses its routes then drop, each attempt waiting
 # out its timeout before the next (a CONNECT to pypi.org took 133s that way).
 ADDRESS_TIMEOUT = 4
+# How old the allowlist may get before a Proxy with a `refresh` asks again.
+REFRESH_EVERY = 1.0
 CONNECT_TIMEOUT = 15
 # Shell that puts ENV_FILE's settings in the environment, if there are any.
 PRELUDE = f"if [ -f {ENV_FILE} ]; then set -a; . {ENV_FILE}; set +a; fi\n"
@@ -267,9 +273,9 @@ class _Handler(socketserver.StreamRequestHandler):
                 return self._refuse("400 Bad Request", f"can't proxy {target!r}: CONNECT for https")
             host, port = url.hostname, url.port or 80
         where = f"{host}:{port}"
-        if not allowed(self.server.allow, host, port):
+        if not self.server.permits(host, port):
             self.server.event("denied", where)
-            return self._refuse("403 Forbidden", f"{where} isn't on this client's allowlist")
+            return self._refuse("403 Forbidden", f"{where} isn't on this client's allowlist ({self.server.holder()})")
         try:
             upstream = connect(host, port)
         except OSError as e:
@@ -296,12 +302,43 @@ class _Server(socketserver.ThreadingTCPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def __init__(self, port: int, allow: list[str], on_event: Callable[[str, str, bool], None] | None):
+    def __init__(
+        self,
+        port: int,
+        allow: list[str],
+        on_event: Callable[[str, str, bool], None] | None,
+        refresh: Callable[[], list[str]] | None = None,
+    ):
         self.allow = list(allow)
         self.on_event = on_event
+        self.refresh = refresh
+        self.started = time.time()
+        self._asked = time.monotonic()
         self.seen: dict[str, dict[str, int]] = {"allowed": {}, "denied": {}, "failed": {}}
         self._lock = threading.Lock()
         super().__init__(("127.0.0.1", port), _Handler)
+
+    def permits(self, host: str, port: int) -> bool:
+        """Whether host:port is on the list, asking `refresh` for the list
+        again first when it was last asked REFRESH_EVERY seconds ago or more."""
+        if self.refresh is not None:
+            with self._lock:
+                stale = time.monotonic() - self._asked >= REFRESH_EVERY
+                if stale:
+                    self._asked = time.monotonic()
+            if stale:
+                try:
+                    self.allow = list(self.refresh())
+                except Exception as e:  # a config caught half-written: keep the list we had
+                    print(f"outbound: couldn't re-read the allowlist ({e}); keeping the last one", file=sys.stderr)
+        return allowed(self.allow, host, port)
+
+    def holder(self) -> str:
+        """Which proxy refused, for whoever reads the 403 on the VM: the
+        process and when it started, and whether its list is ever re-read."""
+        since = time.strftime("%Y-%m-%d %H:%M:%S %z", time.localtime(self.started))
+        kept = "re-read as it changes" if self.refresh is not None else "as read then; restart it to change the list"
+        return f"pid {os.getpid()}, carrying since {since}, {kept}"
 
     def event(self, verdict: str, where: str) -> None:
         with self._lock:
@@ -316,16 +353,34 @@ class Proxy:
     """The client's side: an HTTP proxy on this machine's loopback, serving
     until close(). `on_event(verdict, where, first)` for each connection:
     verdict allowed, denied or failed; `first`: this host:port's first time
-    with that verdict, so a caller can say each once."""
+    with that verdict, so a caller can say each once.
 
-    def __init__(self, allow: list[str], *, port: int = 0, on_event: Callable[[str, str, bool], None] | None = None):
-        self._server = _Server(port, allow, on_event)
+    `refresh()`: the allowlist as it is now (the client's config, read
+    again). Given one, the proxy asks it as connections come in, at most
+    every REFRESH_EVERY seconds, so the list a long-held proxy enforces is
+    the one in the config, not the one it started with. Without one, `allow`
+    is the list until close(). A refresh that raises changes nothing."""
+
+    def __init__(
+        self,
+        allow: list[str],
+        *,
+        port: int = 0,
+        on_event: Callable[[str, str, bool], None] | None = None,
+        refresh: Callable[[], list[str]] | None = None,
+    ):
+        self._server = _Server(port, allow, on_event, refresh)
         self._thread = threading.Thread(target=self._server.serve_forever, daemon=True, name="ferment-outbound")
         self._thread.start()
 
     @property
     def port(self) -> int:
         return self._server.server_address[1]
+
+    @property
+    def allow(self) -> list[str]:
+        """The list being enforced now (the latest `refresh` gave, if any)."""
+        return list(self._server.allow)
 
     @property
     def seen(self) -> dict[str, dict[str, int]]:

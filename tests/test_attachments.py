@@ -25,6 +25,14 @@ def test_second_fermenter_gets_the_next_slot():
     assert attachments.claim("skillet", free) == (43014, 43015)
 
 
+def test_a_second_attach_is_told_who_holds_the_first():
+    import os
+
+    a = attachments.record("toaster", 43004, 43005)
+    with pytest.raises(AttachError, match=f"already attached to toaster .*pid {os.getpid()}, since {a.since[:10]}"):
+        attachments.claim("toaster", free)
+
+
 def test_a_port_someone_else_holds_is_skipped():
     assert attachments.claim("skillet", lambda port: port not in (43004, 43015)) == (43024, 43025)
 

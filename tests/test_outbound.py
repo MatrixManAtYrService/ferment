@@ -89,6 +89,56 @@ def test_hosts_off_the_allowlist_are_refused_and_counted(echo):
         assert proxy.seen["denied"] == {f"127.0.0.1:{echo}": 1}
 
 
+def test_a_host_added_to_the_list_is_carried_by_the_proxy_already_open(monkeypatch, echo):
+    monkeypatch.setattr(outbound, "REFRESH_EVERY", 0)
+    config = ["cache.nixos.org"]
+    connect = f"CONNECT 127.0.0.1:{echo} HTTP/1.1\r\n\r\n".encode()
+    with outbound.Proxy(list(config), refresh=lambda: config) as proxy:
+        head, s = _ask(proxy.port, connect)
+        with s:
+            assert head.startswith(b"HTTP/1.1 403")
+            assert b"re-read as it changes" in s.recv(4096)
+        config.append(f"127.0.0.1:{echo}")
+        head, s = _ask(proxy.port, connect)
+        with s:
+            assert head.startswith(b"HTTP/1.1 200")
+        assert proxy.allow == config
+        config.clear()  # and one taken off it is refused again
+        head, s = _ask(proxy.port, connect)
+        with s:
+            assert head.startswith(b"HTTP/1.1 403")
+
+
+def test_a_list_that_cant_be_read_again_leaves_the_last_one(monkeypatch, echo):
+    monkeypatch.setattr(outbound, "REFRESH_EVERY", 0)
+
+    def half_written():
+        raise ValueError("config.toml: unexpected end of file")
+
+    with outbound.Proxy([f"127.0.0.1:{echo}"], refresh=half_written) as proxy:
+        head, s = _ask(proxy.port, f"CONNECT 127.0.0.1:{echo} HTTP/1.1\r\n\r\n".encode())
+        with s:
+            assert head.startswith(b"HTTP/1.1 200")
+
+
+def test_the_list_is_asked_for_again_only_once_its_old(echo):
+    asked = []
+    with outbound.Proxy([], refresh=lambda: asked.append(1) or []) as proxy:
+        for _ in range(3):
+            _ask(proxy.port, f"CONNECT 127.0.0.1:{echo} HTTP/1.1\r\n\r\n".encode())[1].close()
+    assert asked == []  # three connections within REFRESH_EVERY of starting
+
+
+def test_a_refusal_names_the_proxy_that_refused(echo):
+    import os
+
+    with outbound.Proxy([]) as proxy:
+        head, s = _ask(proxy.port, f"CONNECT 127.0.0.1:{echo} HTTP/1.1\r\n\r\n".encode())
+        with s:
+            body = s.recv(4096)
+    assert f"pid {os.getpid()}, carrying since ".encode() in body and b"restart it" in body
+
+
 def test_plain_http_is_sent_on_in_origin_form(web):
     with outbound.Proxy([f"127.0.0.1:{web}"]) as proxy:
         request = (

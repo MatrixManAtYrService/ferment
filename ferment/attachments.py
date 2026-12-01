@@ -106,7 +106,9 @@ def claim(name: str, port_free: Callable[[int], bool]) -> tuple[int, int]:
     lowest free one. Raises if `name` is already attached from this machine."""
     attached = current()
     if name in attached:
-        raise AttachError(f"this machine is already attached to {name} ({attached[name].server_url})")
+        a = attached[name]
+        who = f"pid {a.pid}, " if a.pid is not None else ""
+        raise AttachError(f"this machine is already attached to {name} ({a.server_url}, {who}since {a.since})")
     taken = {a.server_url.rsplit(":", 1)[-1] for a in attached.values()}
     try:
         remembered = json.loads(_slots_file().read_text()).get(name)
